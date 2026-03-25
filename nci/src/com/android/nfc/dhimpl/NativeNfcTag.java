@@ -14,6 +14,26 @@
  * limitations under the License.
  */
 
+/******************************************************************************
+ *
+ *  The original Work has been changed by NXP.
+ *
+ *  Copyright 2026 NXP
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ *
+ ******************************************************************************/
+
 package com.android.nfc.dhimpl;
 
 import android.annotation.Nullable;
@@ -34,6 +54,9 @@ import android.util.Log;
 
 import com.android.nfc.DeviceHost;
 import com.android.nfc.DeviceHost.TagEndpoint;
+import com.android.nfc.NfcService;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Native interface to the NFC tag functions */
 public class NativeNfcTag implements TagEndpoint {
@@ -110,10 +133,31 @@ public class NativeNfcTag implements TagEndpoint {
             this.notifyAll();
         }
 
+        private void handleDisconnect() {
+            Handler handler = new Handler(Looper.getMainLooper());
+
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    // Your delayed task here
+                    Log.d("TAG", "doDisconnect NfcService.isTDAOngoing.get() "
+                            + NfcService.isTDAOngoing.get());
+                    if (NfcService.isTDAOngoing.get() == true) {
+                        handleDisconnect();
+                    } else {
+                        Log.d("TAG", "doDisconnect in handler while retrying");
+                        doDisconnect();
+                        NfcService.mTagEndpoint = null;
+                        NfcService.mTagDisconnectedCallback = null;
+                    }
+                }
+            }, watchdogTimeout);
+        }
+
         @Override
         public void run() {
             synchronized (this) {
-                if (DBG) Log.d(TAG, "Starting background presence check");
+                if (DBG) Log.d(TAG, "Starting background presence check not checking isTDAOngoing");
                 while (isPresent && !isStopped) {
                     try {
                         if (!isPaused) {
@@ -142,7 +186,14 @@ public class NativeNfcTag implements TagEndpoint {
             // Restart the polling loop
 
             Log.d(TAG, "Tag lost, restarting polling loop");
-            doDisconnect();
+            Log.d("TAG", " doDisconnect NfcService.isTDAOngoing.get() "
+                    + NfcService.isTDAOngoing.get());
+            if (NfcService.isTDAOngoing.get() == true) {
+                handleDisconnect();
+            } else {
+                Log.d("TAG", "doDisconnect Running without delay");
+                doDisconnect();
+            }
             if (tagDisconnectedCallback != null) {
                 tagDisconnectedCallback.onTagDisconnected();
             }
@@ -231,6 +282,19 @@ public class NativeNfcTag implements TagEndpoint {
         if (mWatchdog == null) {
             mWatchdog = new PresenceCheckWatchdog(presenceCheckDelay, callback);
             mWatchdog.start();
+        }
+    }
+
+    public void pausePresenceChecking() {
+        if (mWatchdog != null) {
+            Log.d(TAG, "pausePresenceChecking");
+            mWatchdog.pause();
+        }
+    }
+    public void resumePresenceChecking() {
+        if (mWatchdog != null) {
+            Log.d(TAG, "resumePresenceChecking");
+            mWatchdog.doResume();
         }
     }
 

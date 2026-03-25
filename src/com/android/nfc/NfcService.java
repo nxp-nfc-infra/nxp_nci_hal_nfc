@@ -17,7 +17,7 @@
  *
  *  The original Work has been changed by NXP.
  *
- *  Copyright 2022-2025 NXP
+ *  Copyright 2022-2026 NXP
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -175,6 +175,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import vendor.nxp.emvco.NxpDiscoveryMode;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class NfcService implements DeviceHostListener, ForegroundUtils.Callback {
     static final boolean DBG = NfcProperties.debug_enabled().orElse(true);
@@ -371,6 +372,8 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
     private final BackupManager mBackupManager;
 
     private final SecureRandom mCookieGenerator = new SecureRandom();
+
+    public static final AtomicBoolean isTDAOngoing = new AtomicBoolean(false);
 
     // Tag app preference list for the target UserId.
     HashMap<Integer, HashMap<String, Boolean>> mTagAppPrefList =
@@ -2922,24 +2925,30 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
       public NfcTDAInfo[] discoverTDA(TdaResult tdaResult) {
         NfcPermissions.enforceUserPermissions(mContext);
         try {
-          if (mState != NfcAdapter.STATE_ON) {
-            Log.d(TAG, "Not in NFC mode. Failed to call the discoverTDA API");
-            tdaResult.setStatus(TdaResult.RESULT_FAILURE);
-            return null;
-          }
-          sendMessage(NfcService.MSG_TDA_DISCOVER, 0x00);
-          synchronized (mTdaDiscInfo) { mTdaDiscInfo.wait(1000); }
+                if (mState != NfcAdapter.STATE_ON) {
+                    Log.d(TAG, "Not in NFC mode. Failed to call the discoverTDA API");
+                    tdaResult.setStatus(TdaResult.RESULT_FAILURE);
+                    return null;
+                }
+                isTDAOngoing.set(true);
+                Log.d(TAG, "discoverTDA isTDAOngoing.set(true) pausePresenceChecking");
+                pausePresenceChecking();
+                sendMessage(NfcService.MSG_TDA_DISCOVER, 0x00);
+                synchronized (mTdaDiscInfo) { mTdaDiscInfo.wait(1000);}
         } catch (Exception e) {
-          e.printStackTrace();
+                e.printStackTrace();
         }
+                isTDAOngoing.set(false);
+                Log.d(TAG, "discoverTDA isTDAOngoing.set(false); resumePresenceChecking");
+                resumePresenceChecking();
 
-        if (mTdaInfo != null) {
-          tdaResult.setStatus(TdaResult.RESULT_SUCCESS);
-          return mTdaInfo;
-        } else {
-          tdaResult.setStatus(TdaResult.RESULT_FAILURE);
-          return null;
-        }
+            if (mTdaInfo != null) {
+                tdaResult.setStatus(TdaResult.RESULT_SUCCESS);
+                return mTdaInfo;
+            } else {
+                tdaResult.setStatus(TdaResult.RESULT_FAILURE);
+                return null;
+            }
       }
 
       @Override
@@ -2947,19 +2956,22 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         NfcPermissions.enforceUserPermissions(mContext);
 
         try {
-          if ((mState != NfcAdapter.STATE_ON) ||
-              (tdaID == CT_NFCEE_ID)) { /* CT NFCEE not supported */
-            Log.d(TAG, "Not in NFC mode. Failed to call the openTDA API");
-            tdaResult.setStatus(TdaResult.RESULT_FAILURE);
-            return INVALID_CID;
-          }
-          Bundle tdaBundle = new Bundle();
-          tdaBundle.putByte("tdaID", tdaID);
-          tdaBundle.putBoolean("standBy", standBy);
-          sendMessage(NfcService.MSG_OPEN_TDA, tdaBundle);
-          synchronized (mOpenTdaObj) { mOpenTdaObj.wait(1000); }
+                if ((mState != NfcAdapter.STATE_ON)
+                        || (tdaID == CT_NFCEE_ID)) { /* CT NFCEE not supported */
+                    Log.d(TAG, "Not in NFC mode. Failed to call the openTDA API");
+                    tdaResult.setStatus(TdaResult.RESULT_FAILURE);
+                    return INVALID_CID;
+                }
+                isTDAOngoing.set(true);
+                Log.d(TAG, "OpenTDA isTDAOngoing.set(true); pausePresenceChecking()");
+                pausePresenceChecking();
+                Bundle tdaBundle = new Bundle();
+                tdaBundle.putByte("tdaID", tdaID);
+                tdaBundle.putBoolean("standBy", standBy);
+                sendMessage(NfcService.MSG_OPEN_TDA, tdaBundle);
+                synchronized (mOpenTdaObj) { mOpenTdaObj.wait(1000); }
         } catch (Exception e) {
-          e.printStackTrace();
+                e.printStackTrace();
         }
 
         byte mCID = mOpenTdaBundle.getByte("mCID");
@@ -2968,6 +2980,9 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         } else {
           tdaResult.setStatus(TdaResult.RESULT_FAILURE);
         }
+        isTDAOngoing.set(false);
+        Log.d(TAG, "OpenTDA isTDAOngoing.set(false); resumePresenceChecking");
+        resumePresenceChecking();
         return mCID;
       }
 
@@ -2976,27 +2991,33 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         NfcPermissions.enforceUserPermissions(mContext);
 
         try {
-          if (mState != NfcAdapter.STATE_ON) {
-            Log.d(TAG, "Not in NFC mode. Failed to call the transceive API");
-            tdaResult.setStatus(TdaResult.RESULT_FAILURE);
-            return null;
-          }
-          Bundle input_data = new Bundle();
-          byte[] rspBuff;
-          input_data.putByteArray("trans_cmd", in_cmd_data);
-          sendMessage(NfcService.MSG_TRANSCEIVE_TDA, input_data);
-          synchronized (mTdaTransObj) { mTdaTransObj.wait(1000); }
+                if (mState != NfcAdapter.STATE_ON) {
+                    Log.d(TAG, "Not in NFC mode. Failed to call the transceive API");
+                    tdaResult.setStatus(TdaResult.RESULT_FAILURE);
+                    return null;
+                }
+                isTDAOngoing.set(true);
+                Log.d(TAG, "transceive isTDAOngoing.set(true) pausePresenceChecking");
+                pausePresenceChecking();
+                Bundle input_data = new Bundle();
+                byte[] rspBuff;
+                input_data.putByteArray("trans_cmd", in_cmd_data);
+                sendMessage(NfcService.MSG_TRANSCEIVE_TDA, input_data);
+                synchronized (mTdaTransObj) { mTdaTransObj.wait(1000); }
 
-          rspBuff = mTdaTransBundle.getByteArray("trans_rsp");
-          if (rspBuff != null) {
-            tdaResult.setStatus(TdaResult.RESULT_SUCCESS);
-          } else {
-            tdaResult.setStatus(TdaResult.RESULT_FAILURE);
-          }
-          return rspBuff;
+                rspBuff = mTdaTransBundle.getByteArray("trans_rsp");
+                if (rspBuff != null) {
+                    tdaResult.setStatus(TdaResult.RESULT_SUCCESS);
+                } else {
+                    tdaResult.setStatus(TdaResult.RESULT_FAILURE);
+                }
+                isTDAOngoing.set(false);
+                Log.d(TAG, "transceive isTDAOngoing.set(false); resumePresenceChecking()");
+                resumePresenceChecking();
+                return rspBuff;
 
         } catch (Exception e) {
-          e.printStackTrace();
+                e.printStackTrace();
         }
         return null;
       }
@@ -3006,19 +3027,22 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         NfcPermissions.enforceUserPermissions(mContext);
 
         try {
-          if ((mState != NfcAdapter.STATE_ON) ||
-              (tdaID == CT_NFCEE_ID)) { /* CT NFCEE not supported */
-            Log.d(TAG, "Not in NFC mode. Failed to call the closeTDA API");
-            tdaResult.setStatus(TdaResult.RESULT_FAILURE);
-            return;
-          }
-          Bundle tdaBundle = new Bundle();
-          tdaBundle.putByte("tdaID", tdaID);
-          tdaBundle.putBoolean("standBy", standBy);
-          sendMessage(NfcService.MSG_CLOSE_TDA, tdaBundle);
-          synchronized (mCloseTdaObj) { mCloseTdaObj.wait(1000); }
+                if ((mState != NfcAdapter.STATE_ON) ||
+                    (tdaID == CT_NFCEE_ID)) { /* CT NFCEE not supported */
+                    Log.d(TAG, "Not in NFC mode. Failed to call the closeTDA API");
+                    tdaResult.setStatus(TdaResult.RESULT_FAILURE);
+                    return;
+                }
+                isTDAOngoing.set(true);
+                Log.d(TAG, "closeTDA isTDAOngoing.set(true); pausePresenceChecking");
+                pausePresenceChecking();
+                Bundle tdaBundle = new Bundle();
+                tdaBundle.putByte("tdaID", tdaID);
+                tdaBundle.putBoolean("standBy", standBy);
+                sendMessage(NfcService.MSG_CLOSE_TDA, tdaBundle);
+                synchronized (mCloseTdaObj) { mCloseTdaObj.wait(1000); }
         } catch (Exception e) {
-          e.printStackTrace();
+                e.printStackTrace();
         }
 
         byte st = mCloseTdaBundle.getByte("status");
@@ -3027,6 +3051,9 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         } else {
           tdaResult.setStatus(TdaResult.RESULT_FAILURE);
         }
+        isTDAOngoing.set(false);
+        Log.d(TAG, "closeTDA isTDAOngoing.set(false) resumePresenceChecking");
+        resumePresenceChecking();
         return;
       }
     }
@@ -3748,6 +3775,37 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
             if (object instanceof TagEndpoint) {
                 TagEndpoint tag = (TagEndpoint)object;
                 ((TagEndpoint) object).stopPresenceChecking();
+            }
+        }
+    }
+    private void pausePresenceChecking() {
+        Log.e(TAG, "pausePresenceChecking");
+        Object[] objectValues = mObjectMap.values().toArray();
+        for (Object object : objectValues) {
+            if (object instanceof TagEndpoint) {
+                TagEndpoint tag = (TagEndpoint)object;
+                if (((TagEndpoint) object).isPresent()) {
+                    Log.e(TAG, "pausePresenceChecking tag active, pausePresenceChecking");
+                    ((TagEndpoint) object).pausePresenceChecking();
+                } else {
+                    Log.e(TAG, "pausePresenceChecking ignored as TAG not active");
+                }
+            }
+        }
+    }
+
+    private void resumePresenceChecking()  {
+        Log.e(TAG, "resumePresenceChecking");
+        Object[] objectValues = mObjectMap.values().toArray();
+        for (Object object : objectValues) {
+            if (object instanceof TagEndpoint) {
+                TagEndpoint tag = (TagEndpoint)object;
+                if (((TagEndpoint) object).isPresent()) {
+                    Log.e(TAG, "resumePresenceChecking tag active, resumePresenceChecking");
+                    ((TagEndpoint) object).resumePresenceChecking();
+                } else {
+                    Log.e(TAG, "resumePresenceChecking ignored as TAG not active");
+                }
             }
         }
     }
