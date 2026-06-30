@@ -50,6 +50,8 @@ import android.nfc.tech.NfcF;
 import android.nfc.tech.NfcV;
 import android.nfc.tech.TagTechnology;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import com.android.nfc.DeviceHost;
@@ -147,8 +149,6 @@ public class NativeNfcTag implements TagEndpoint {
                     } else {
                         Log.d("TAG", "doDisconnect in handler while retrying");
                         doDisconnect();
-                        NfcService.mTagEndpoint = null;
-                        NfcService.mTagDisconnectedCallback = null;
                     }
                 }
             }, watchdogTimeout);
