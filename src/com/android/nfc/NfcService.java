@@ -3246,7 +3246,18 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
                     return new TransceiveResult(TransceiveResult.RESULT_EXCEEDED_LENGTH, null);
                 }
                 int[] targetLost = new int[1];
-                response = tag.transceive(data, raw, targetLost);
+                if (isTagPresent()) {
+                  Log.d(TAG, "transceive is ongoing pausePresenceChecking");
+                  pausePresenceChecking();
+                  response = tag.transceive(data, raw, targetLost);
+                  Log.d(TAG, "transceive is ongoing resumePresenceChecking");
+                  resumePresenceChecking();
+                }
+                else {
+                   Log.d(TAG, "no tag Present");
+                   response = tag.transceive(data, raw, targetLost);
+                }
+
                 int result;
                 if (response != null) {
                     result = TransceiveResult.RESULT_SUCCESS;

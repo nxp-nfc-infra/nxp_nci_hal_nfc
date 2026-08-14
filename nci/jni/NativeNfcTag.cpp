@@ -14,22 +14,21 @@
  * limitations under the License.
  */
 /******************************************************************************
-+ *
-+ *  Copyright 2022-2023, 2025 NXP
-+ *
-+ *  Licensed under the Apache License, Version 2.0 (the "License");
-+ *  you may not use this file except in compliance with the License.
-+ *  You may obtain a copy of the License at
-+ *
-+ *  http://www.apache.org/licenses/LICENSE-2.0
-+ *
-+ *  Unless required by applicable law or agreed to in writing, software
-+ *  distributed under the License is distributed on an "AS IS" BASIS,
-+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+ *  See the License for the specific language governing permissions and
-+ *  limitations under the License.
-+ *
-+
+ *
+ *  Copyright 2022-2023, 2025-2026 NXP
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ *
 ******************************************************************************/
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
@@ -1661,10 +1660,13 @@ static jint nativeNfcTag_doConnect(JNIEnv*, jobject, jint targetHandle) {
 
             status = NFA_RwPresenceCheck(method);
 
-            if (status == NFA_STATUS_OK) {
+            if (status == NFA_STATUS_OK ||
+                status == NFA_STATUS_SEMANTIC_ERROR) {
               isPresent = sPresenceCheckEvent.wait(2000);
-              LOG(DEBUG) << StringPrintf("%s(%d): isPresent = %d", __FUNCTION__,
-                                         __LINE__, isPresent);
+              LOG(DEBUG) << StringPrintf(
+                  "%s(%d): isPresent = %d handling of "
+                  "NFA_STATUS_SEMANTIC_ERROR",
+                  __FUNCTION__, __LINE__, isPresent);
 
               if (!isPresent) {
                 break;
