@@ -17,7 +17,7 @@
  *
  *  The original Work has been changed by NXP
  *
- *  Copyright 2022-2025 NXP
+ *  Copyright 2022-2026 NXP
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -133,6 +133,7 @@ jmethodID gCachedNfcManagerNotifyWlcStopped;
 jmethodID gCachedNfcManagerNotifyVendorSpecificEvent;
 jmethodID gCachedNfcManagerNotifyCommandTimeout;
 #if (NXP_EXTNS == TRUE)
+jmethodID gCachedNfcManagerOnRestartRfDiscovery;
 jmethodID gCachedNfcManagerNotifyNfcHalBinderDied;
 jobjectArray gCachedNfcChipTypeValues = NULL;
 jmethodID gCachedNfcManagerNotifyTagAbortListeners;
@@ -204,6 +205,7 @@ static jboolean nfcManager_doSetPowerSavingMode(JNIEnv* e, jobject o,
 static void sendRawVsCmdCallback(uint8_t event, uint16_t param_len,
                                  uint8_t* p_param);
 static jbyteArray nfcManager_getProprietaryCaps(JNIEnv* e, jobject o);
+static void nfcManager_restartRfDiscovery(JNIEnv* e, jobject o);
 tNFA_STATUS gVSCmdStatus = NFA_STATUS_OK;
 uint16_t gCurrentConfigLen;
 uint8_t gConfig[256];
@@ -723,6 +725,8 @@ static jboolean nfcManager_initNativeStruc(JNIEnv* e, jobject o) {
 #if (NXP_EXTNS == TRUE)
   gCachedNfcManagerNotifyNfcHalBinderDied =
       e->GetMethodID(cls.get(), "notifyNfcHalBinderDied", "()V");
+  gCachedNfcManagerOnRestartRfDiscovery =
+      e->GetMethodID(cls.get(), "onRestartRfDiscovery", "()V");
 #endif
 
   gCachedNfcManagerNotifyPollingLoopFrame =
@@ -1137,11 +1141,28 @@ void static nfaVSCallback(uint8_t event, uint16_t param_len, uint8_t* p_param) {
                             (jint)param_len, dataJavaArray.get());
 
         } break;
+#if (NXP_EXTNS == TRUE)
+        case NCI_ANDROID_RESTART_RF_DISCOVERY_REQUEST_NTF: {
+          struct nfc_jni_native_data* nat = getNative(NULL, NULL);
+          if (!nat) {
+            LOG(ERROR) << StringPrintf("cached nat is null");
+            return;
+          }
+          JNIEnv* e = NULL;
+          ScopedAttach attach(nat->vm, &e);
+          if (e == NULL) {
+            LOG(ERROR) << StringPrintf("jni env is null");
+            return;
+          }
+          e->CallVoidMethod(nat->manager,
+                            android::gCachedNfcManagerOnRestartRfDiscovery);
+        } break;
         default:
           LOG(DEBUG) << StringPrintf("Unknown Android sub opcode %x",
                                      android_sub_opcode);
       }
     } break;
+#endif
     default: {
       if (sEnableVendorNciNotifications) {
         struct nfc_jni_native_data* nat = getNative(NULL, NULL);
@@ -2491,6 +2512,7 @@ static JNINativeMethod gMethods[] = {
      (void*)ncfManager_nativeEnableVendorNciNotifications},
 #if (NXP_EXTNS == TRUE)
     {"getT4TNfceePowerState", "()I", (void*)nfcManager_getT4TNfceePowerState},
+    {"doRestartRfDiscovery", "()V", (void*)nfcManager_restartRfDiscovery},
     {"getChipType", "()Lcom/android/nfc/NfcChipType;",
      (void*)nfcManager_getChipType},
     {"setDynamicPowerConfig", "([B)Lcom/nxp/nfc/DynamicPowerResult;",
@@ -2745,6 +2767,24 @@ static jbyteArray nfcManager_getProprietaryCaps(JNIEnv* e, jobject o) {
   e->SetByteArrayRegion(rtJavaArray, 0, gCaps.size(), (jbyte*)gCaps.data());
   return rtJavaArray;
 }
+
+#if (NXP_EXTNS == TRUE)
+/*******************************************************************************
+**
+** Function:        nfcManager_restartRfDiscovery
+** Description:     Restarts RF discovery
+**
+**                  e: JVM environment.
+**                  o: Java object.
+**
+*******************************************************************************/
+static void nfcManager_restartRfDiscovery(JNIEnv*, jobject) {
+  if (sRfEnabled) {
+    android::startRfDiscovery(false);
+  }
+  android::startRfDiscovery(true);
+}
+#endif
 
 /*******************************************************************************
  **

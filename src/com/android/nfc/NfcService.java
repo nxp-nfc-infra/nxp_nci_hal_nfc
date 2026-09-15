@@ -123,12 +123,14 @@ import androidx.annotation.VisibleForTesting;
 import com.android.nfc.DeviceHost.DeviceHostListener;
 import com.android.nfc.DeviceHost.TagEndpoint;
 import com.android.nfc.NfcChipType;
+import com.android.nfc.NfcService.EnableDisableTask;
 import com.nxp.nfc.INxpNfcAdapter;
 import com.nxp.nfc.INxpNfcTDA;
 import com.nxp.nfc.NfcConstants;
 import com.nxp.nfc.NfcTDAInfo;
 import com.nxp.nfc.TdaResult;
 import com.nxp.nfc.DynamicPowerResult;
+import com.nxp.nfc.IHidTagCallback;
 import com.nxp.emvco.INxpNfcStateChangeRequestCallback;
 import com.nxp.emvco.NxpProfileDiscovery;
 import com.android.nfc.cardemulation.CardEmulationManager;
@@ -167,6 +169,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Scanner;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -250,6 +253,9 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
     static final int MSG_CLOSE_TDA = 27;
     static final int MSG_SET_POWER_CONFIG = 28;
     static final int MSG_NFC_HAL_DIED = 29;
+    static final int MSG_SEND_VENDOR = 30;
+    static final int MSG_ENABLE_NTF = 31;
+    static final int MSG_RESTART_DISCOVERY = 32;
 
     // Negative value for NO polling delay
     static final int NO_POLL_DELAY = -1;
@@ -524,6 +530,8 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
     private Object mCloseTdaObj = new Object();
     private Object mTdaDiscInfo = new Object();
     private Object mTdaTransObj = new Object();
+    private Object mSendVendorObj = new Object();
+    private Bundle mSendVendorBundle = new Bundle();
     private Bundle mOpenTdaBundle = new Bundle();
     private Bundle mCloseTdaBundle = new Bundle();
     private Bundle mTdaTransBundle = new Bundle();
@@ -655,6 +663,11 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
     @Override
     public void onVendorSpecificEvent(int gid, int oid, byte[] payload) {
         mHandler.post(() -> mNfcAdapter.sendVendorNciNotification(gid, oid, payload));
+    }
+
+    @Override
+    public void onRestartRfDiscovery() {
+        sendMessage(NfcService.MSG_RESTART_DISCOVERY, null);
     }
 
     /**
@@ -2835,6 +2848,9 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
 
         private synchronized void sendVendorNciResponse(int gid, int oid, byte[] payload) {
             if (VDBG) Log.i(TAG, "onVendorNciResponseReceived");
+            if (mNxpNfcAdapter.checkHidTagResponse(gid, oid, payload)) {
+                return;
+            }
             if (mNfcVendorNciCallBack != null) {
                 try {
                     mNfcVendorNciCallBack.onVendorResponseReceived(gid, oid, payload);
@@ -2846,6 +2862,9 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
 
         private synchronized void sendVendorNciNotification(int gid, int oid, byte[] payload) {
             if (VDBG) Log.i(TAG, "sendVendorNciNotification");
+            if (mNxpNfcAdapter.checkHidTagNotification(gid, oid, payload)) {
+                return;
+            }
             if (mNfcVendorNciCallBack != null) {
                 try {
                     mNfcVendorNciCallBack.onVendorNotificationReceived(gid, oid, payload);
@@ -2858,6 +2877,49 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
 
 
     final class NxpNfcAdapterService extends INxpNfcAdapter.Stub {
+        private static final byte HID_TAG_SUCCESS = 0x00;
+        private static final byte HID_TAG_FAILED = 0x01;
+        private static final byte HID_TAG_BUSY = 0x02;
+        private static final byte HID_POLL_ALREADY_IN_REQUESTED_MODE = 0x03;
+        private static final int NXP_READER_GID = 0x2F;
+        private static final int NXP_READER_OID = 0x73;
+        private static final byte NXP_READER_HID_GET_CONFIG_SUB_GID_OID = 0x21;
+        private static final byte NXP_READER_HID_SET_POLL_SUB_GID_OID = 0x22;
+        private static final byte NXP_READER_HID_NTF_SUB_GID_OID = 0x24;
+        private static final byte NXP_READER_HID_TRANS_SUB_GID_OID = 0x23;
+        private static final byte NXP_READER_HID_GET_POLL_SUB_GID_OID = 0x25;
+        private static final byte HID_CORE_GEN_SUB_GID_OID = 0x26;
+        private static final byte HID_START_DEFAULT_DISC_GID_OID = 0x27;
+        private static final int NXP_WAIT_VENDOR_RESP_MS = 2000;
+        private static final byte[] FAILED_RESP = { (byte) 0x6A, (byte) 0x82 };
+        private static final byte[] UNKNWON_ERROR_RESP = { (byte) 0x6F, 0x00 };
+        private static final byte[] BUSY_RETRY_LATER = { (byte) 0x93, 0x02 };
+        private final AtomicBoolean mIsBusy = new AtomicBoolean(false);
+        private volatile byte[] mLastTransceiveResponse = null;
+        private volatile byte mLastTransceiveStatus = HID_TAG_FAILED;
+        private volatile byte mSetPollStatus = HID_TAG_FAILED;
+        private volatile byte mGetPollStatus = HID_TAG_FAILED;
+        private volatile boolean mIsHidPollEnabled = false;
+        private volatile boolean mIsHidSupported = false;
+        private volatile CountDownLatch mTransceiveCountDownLatch = null;
+        private volatile CountDownLatch mGetConfigCountDownLatch = null;
+        private volatile CountDownLatch mSetHidPollCountDownLatch = null;
+        private volatile CountDownLatch mGetHidPollCountDownLatch = null;
+        private IHidTagCallback mHidTagCallback = null;
+        private ExecutorService mHidCallbackExecutor = null;
+        private final IBinder.DeathRecipient mHidTagDeathRecipient = new IBinder.DeathRecipient() {
+            @Override
+            public void binderDied() {
+                Log.d(TAG, "NxpNfcAdapterService binderDied");
+                mHidTagCallback.asBinder().unlinkToDeath(this, 0);
+                mHidTagCallback = null;
+                    if (mHidCallbackExecutor != null) {
+                        mHidCallbackExecutor.shutdownNow();
+                        mHidCallbackExecutor = null;
+                    }
+                }
+        };
+
         @Override
         public int doWriteT4tData(byte[] fileId, byte[] data, int length) {
           NfcPermissions.enforceUserPermissions(mContext);
@@ -2917,6 +2979,287 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
           return DynamicPowerResult;
         }
 
+        @Override
+        public boolean isHidSupported() {
+            if (mIsHidSupported) {
+                return true;
+            }
+            try {
+                mGetConfigCountDownLatch = new CountDownLatch(1);
+                if (NCI_STATUS_OK == sendVendorMessage(
+                            NfcAdapter.MESSAGE_TYPE_COMMAND,
+                            NXP_READER_GID,
+                            NXP_READER_OID, new byte[]{NXP_READER_HID_GET_CONFIG_SUB_GID_OID})) {
+                    if (!mGetConfigCountDownLatch
+                            .await(NXP_WAIT_VENDOR_RESP_MS, TimeUnit.MILLISECONDS)) {
+                        Log.e(TAG, "isHidSupported:: send vendor timeout ");
+                    }
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Exception during hid transceive " + e);
+                e.printStackTrace();
+            }
+            return mIsHidSupported;
+        }
+
+        @Override
+        public int setHidPollMode(boolean enablePoll) {
+            if (!mIsBusy.compareAndSet(false, true)) {
+                Log.e(TAG, "setHidPollMode : Another operation ongoing");
+                return HID_TAG_BUSY;
+            }
+            try {
+                if (getHidPollStatus() && mIsHidPollEnabled == enablePoll) {
+                    Log.d(TAG, "setHidPollMode : Already in requested mode");
+                    return HID_POLL_ALREADY_IN_REQUESTED_MODE;
+                }
+                int status = HID_TAG_FAILED;
+                mSetPollStatus = HID_TAG_FAILED;
+                byte[] payload = {NXP_READER_HID_SET_POLL_SUB_GID_OID,
+                    (byte) ((enablePoll) ? 0x01 : 0x00)};
+                mSetHidPollCountDownLatch = new CountDownLatch(1);
+                if (NCI_STATUS_OK == sendVendorMessage(
+                            NfcAdapter.MESSAGE_TYPE_COMMAND,
+                            NXP_READER_GID,
+                            NXP_READER_OID, payload)) {
+                    if (!mSetHidPollCountDownLatch.await(NXP_WAIT_VENDOR_RESP_MS,
+                                TimeUnit.MILLISECONDS)) {
+                        Log.e(TAG, "setHidPollMode:: send vendor timeout ");
+                    } else {
+                        if (mSetPollStatus == HID_TAG_SUCCESS) {
+                            status = HID_TAG_SUCCESS;
+                        }
+                    }
+                }
+                if (status == HID_TAG_SUCCESS) {
+                    sendMessage(NfcService.MSG_RESTART_DISCOVERY, null);
+                }
+                return status;
+            } catch (Exception e) {
+                Log.e(TAG, "Exception during hid transceive " + e);
+                e.printStackTrace();
+                return HID_TAG_FAILED;
+            } finally {
+                mIsBusy.set(false);
+            }
+        }
+
+        @Override
+        public byte[] hidTagTransceive(byte[] data) {
+            if (!mIsBusy.compareAndSet(false, true)) {
+                Log.e(TAG, "hidTagTransceive : Another operation is ongoing");
+                return BUSY_RETRY_LATER;
+            }
+            try {
+                if (data == null || data.length < 1) {
+                    return FAILED_RESP;
+                }
+                byte[] payload = new byte[data.length + 1];
+                payload[0] = NXP_READER_HID_TRANS_SUB_GID_OID;
+                System.arraycopy(data, 0, payload, 1, data.length);
+                mTransceiveCountDownLatch = new CountDownLatch(1);
+                mLastTransceiveResponse = null;
+                mLastTransceiveStatus = HID_TAG_FAILED;
+                if (NCI_STATUS_OK != sendVendorMessage(
+                            NfcAdapter.MESSAGE_TYPE_COMMAND,
+                            NXP_READER_GID,
+                            NXP_READER_OID, payload)) {
+                    Log.d(TAG, "Failed to send the Data ");
+                    return FAILED_RESP;
+                } else {
+                    boolean success = mTransceiveCountDownLatch
+                            .await(NXP_WAIT_VENDOR_RESP_MS, TimeUnit.MILLISECONDS);
+                    if (success && mLastTransceiveResponse != null
+                            && mLastTransceiveStatus == HID_TAG_SUCCESS) {
+                        Log.d(TAG, "HID TAG transceive Success ");
+                        return mLastTransceiveResponse;
+                    } else {
+                        Log.e(TAG, "HID TAG transceive: failed!");
+                        return FAILED_RESP;
+                    }
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Exception during hid transceive " + e);
+                e.printStackTrace();
+                return UNKNWON_ERROR_RESP;
+            } finally {
+                mIsBusy.set(false);
+            }
+        }
+
+        @Override
+        public void setHidTagNotificationCallback(IHidTagCallback callback) {
+            if (mHidTagCallback != null) {
+                mHidTagCallback.asBinder().unlinkToDeath(mHidTagDeathRecipient, 0);
+            }
+            mHidTagCallback = callback;
+            sendMessage(NfcService.MSG_ENABLE_NTF, null);
+            if (mHidTagCallback != null) {
+                try {
+                    mHidTagCallback.asBinder().linkToDeath(mHidTagDeathRecipient, 0);
+                    if (mHidCallbackExecutor == null) {
+                        mHidCallbackExecutor = Executors.newSingleThreadExecutor();
+                    }
+                } catch (RemoteException e) {
+                    mHidTagCallback = null;
+                    if (mHidCallbackExecutor != null) {
+                        mHidCallbackExecutor.shutdownNow();
+                        mHidCallbackExecutor = null;
+                    }
+                }
+            } else if (mHidCallbackExecutor != null) {
+                mHidCallbackExecutor.shutdownNow();
+                mHidCallbackExecutor = null;
+            }
+        }
+
+        private boolean getHidPollStatus() throws InterruptedException {
+            mGetPollStatus = HID_TAG_FAILED;
+            byte[] payload = new byte[] {NXP_READER_HID_GET_POLL_SUB_GID_OID};
+            mGetHidPollCountDownLatch = new CountDownLatch(1);
+            if (NCI_STATUS_OK == sendVendorMessage(
+                        NfcAdapter.MESSAGE_TYPE_COMMAND,
+                        NXP_READER_GID,
+                        NXP_READER_OID, payload)) {
+                if (mGetHidPollCountDownLatch.await(NXP_WAIT_VENDOR_RESP_MS,
+                            TimeUnit.MILLISECONDS)
+                        && mGetPollStatus == HID_TAG_SUCCESS) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private synchronized int sendVendorMessage(int mt,
+                int gid, int oid, byte[] payload) throws InterruptedException {
+            Bundle input_data = new Bundle();
+            input_data.putInt("mt", mt);
+            input_data.putInt("gid", gid);
+            input_data.putInt("oid", oid);
+            input_data.putByteArray("payload", payload);
+            sendMessage(NfcService.MSG_SEND_VENDOR, input_data);
+            synchronized (mSendVendorObj) {
+                mSendVendorObj.wait(NXP_WAIT_VENDOR_RESP_MS);
+            }
+            int resGid = mSendVendorBundle.getInt("gid");
+            int resOid = mSendVendorBundle.getInt("oid");
+            byte[] resPayload = mSendVendorBundle.getByteArray("payload");
+            checkHidTagResponse(resGid, resOid, resPayload);
+            return mSendVendorBundle.getInt("status");
+        }
+
+        private boolean checkHidTagNotification(int gid, int oid, byte[] payload) {
+            if (oid != NXP_READER_OID
+                    || payload == null || payload.length < 2
+                    || (payload[0] != NXP_READER_HID_NTF_SUB_GID_OID
+                    && payload[0] != HID_CORE_GEN_SUB_GID_OID)) {
+                return false;
+            }
+            if (payload[0] == HID_CORE_GEN_SUB_GID_OID) {
+                try {
+                sendVendorMessage(NfcAdapter.MESSAGE_TYPE_COMMAND,
+                            NXP_READER_GID,
+                            NXP_READER_OID, new byte [] {HID_START_DEFAULT_DISC_GID_OID});
+                } catch (Exception e) {
+                Log.e(TAG, "Exception during hid transceive " + e);
+                e.printStackTrace();
+               }
+            }
+            if (mHidTagCallback == null || mHidCallbackExecutor == null) {
+                return true;
+            }
+            if (payload[1] != HID_TAG_SUCCESS || payload.length < 3) {
+                return true;
+            }
+            byte[] data = Arrays.copyOfRange(payload, 2, payload.length);
+            mHidCallbackExecutor.execute(() -> {
+                try {
+                    mHidTagCallback.onHidTagNotification(data);
+                } catch (RemoteException e) {
+                    Log.e(TAG, "RemoteException during callback " + e);
+                    mHidTagCallback = null;
+                    e.printStackTrace();
+                }
+            });
+            return true;
+        }
+
+        private boolean checkHidTagResponse(int gid, int oid, byte[] payload) {
+            if (oid != NXP_READER_OID
+                    || payload == null || payload.length < 1) {
+                return false;
+            }
+            boolean status = true;
+            switch (payload[0]) {
+                case NXP_READER_HID_SET_POLL_SUB_GID_OID:
+                    handleSetHidPollResponse(payload);
+                    break;
+                case NXP_READER_HID_TRANS_SUB_GID_OID:
+                    handleTransceiveResponse(payload);
+                    break;
+                case NXP_READER_HID_GET_CONFIG_SUB_GID_OID:
+                    handleGetHidSupportedResponse(payload);
+                    break;
+                case NXP_READER_HID_GET_POLL_SUB_GID_OID:
+                    handleGetHidPollResponse(payload);
+                    break;
+                default:
+                    status = false;
+                    break;
+            }
+            return status;
+        }
+
+        private void handleGetHidSupportedResponse(byte[] payload) {
+            if (payload == null || payload.length < 2) {
+                Log.e(TAG, "Invalid Response Payload");
+            } else {
+                if (payload[1] == HID_TAG_SUCCESS) {
+                    mIsHidSupported = true;
+                }
+            }
+            if (mGetConfigCountDownLatch != null) {
+                mGetConfigCountDownLatch.countDown();
+            }
+        }
+
+        private void handleSetHidPollResponse(byte[] payload) {
+            if (payload == null || payload.length < 2) {
+                Log.e(TAG, "Invalid Response Payload");
+            } else {
+                mSetPollStatus = payload[1];
+            }
+            if (mSetHidPollCountDownLatch != null) {
+                mSetHidPollCountDownLatch.countDown();
+            }
+        }
+
+        private void handleGetHidPollResponse(byte[] payload) {
+            if (payload == null || payload.length < 3) {
+                Log.e(TAG, "Invalid Response Payload");
+            } else {
+                mGetPollStatus = payload[1];
+                if (mGetPollStatus == HID_TAG_SUCCESS) {
+                    mIsHidPollEnabled = (payload[2] == 0x01);
+                }
+            }
+            if (mGetHidPollCountDownLatch != null) {
+                mGetHidPollCountDownLatch.countDown();
+            }
+        }
+
+        private void handleTransceiveResponse(byte[] payload) {
+            if (payload == null || payload.length < 3) {
+                Log.e(TAG, "Invalid Response Payload");
+            } else {
+                mLastTransceiveStatus = payload[1];
+                mLastTransceiveResponse = Arrays.copyOfRange(payload, 2, payload.length);
+            }
+            if (mTransceiveCountDownLatch != null) {
+                mTransceiveCountDownLatch.countDown();
+            }
+        }
+
     }
 
     final class NxpNfcTdaProfile extends INxpNfcTDA.Stub {
@@ -2956,8 +3299,7 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         NfcPermissions.enforceUserPermissions(mContext);
 
         try {
-                if ((mState != NfcAdapter.STATE_ON)
-                        || (tdaID == CT_NFCEE_ID)) { /* CT NFCEE not supported */
+                if (mState != NfcAdapter.STATE_ON) {
                     Log.d(TAG, "Not in NFC mode. Failed to call the openTDA API");
                     tdaResult.setStatus(TdaResult.RESULT_FAILURE);
                     return INVALID_CID;
@@ -3027,8 +3369,7 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         NfcPermissions.enforceUserPermissions(mContext);
 
         try {
-                if ((mState != NfcAdapter.STATE_ON) ||
-                    (tdaID == CT_NFCEE_ID)) { /* CT NFCEE not supported */
+                if (mState != NfcAdapter.STATE_ON) {
                     Log.d(TAG, "Not in NFC mode. Failed to call the closeTDA API");
                     tdaResult.setStatus(TdaResult.RESULT_FAILURE);
                     return;
@@ -4392,6 +4733,10 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
                     if (DBG) Log.d(TAG, "Update technology A&B route");
                     mDeviceHost.setTechnologyABRoute((Integer)msg.obj);
                     break;
+                case MSG_RESTART_DISCOVERY:
+                    Log.d(TAG, "handleMessage: MSG_RESTART_DISCOVERY");
+                    mDeviceHost.restartRfDiscovery();
+                    break;
                 case MSG_TDA_DISCOVER: {
                   mTdaInfo = mDeviceHost.discoverTDA();
                   synchronized (mTdaDiscInfo) { mTdaDiscInfo.notify(); }
@@ -4444,6 +4789,31 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
                                                           DynamicPowerResult);
                   synchronized (mT4tNfcEeObj) { mT4tNfcEeObj.notify(); }
                   break;
+                }
+                case MSG_SEND_VENDOR: {
+                    Bundle sendVendorBundle = (Bundle) msg.obj;
+                    int mt  = sendVendorBundle.getInt("mt");
+                    int gid = sendVendorBundle.getInt("gid");
+                    int oid = sendVendorBundle.getInt("oid");
+                    byte[] payload = sendVendorBundle.getByteArray("payload");
+                    int status = NCI_STATUS_FAILED;
+                    Log.d(TAG, "handleMessage: MSG_SEND_VENDOR");
+                    NfcVendorNciResponse response =
+                        mDeviceHost.sendRawVendorCmd(mt, gid, oid, payload);
+                    mSendVendorBundle.clear();
+                    mSendVendorBundle.putInt("status", response.status);
+                    mSendVendorBundle.putInt("gid", response.gid);
+                    mSendVendorBundle.putInt("oid", response.oid);
+                    mSendVendorBundle.putByteArray("payload", response.payload);
+                    synchronized (mSendVendorObj) {
+                        mSendVendorObj.notify();
+                    }
+                    break;
+                }
+                case  MSG_ENABLE_NTF: {
+                        Log.e(TAG, "handleMessage: MSG_ENABLE_NTF");
+                        mDeviceHost.enableVendorNciNotifications(true);
+                    break;
                 }
                 default:
                     Log.e(TAG, "Unknown message received");

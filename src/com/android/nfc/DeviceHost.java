@@ -71,6 +71,10 @@ public interface DeviceHost {
         public void onWlcStopped(int wpt_end_condition);
 
         public void onVendorSpecificEvent(int gid, int oid, byte[] payload);
+        /**
+         * On Restart Rf Discovery
+         */
+        void onRestartRfDiscovery();
     }
 
     public interface TagEndpoint {
@@ -292,4 +296,8 @@ public interface DeviceHost {
      * Sets the power configuration to the controller
      */
     DynamicPowerResult setDynamicPowerConfig(byte[] pwrConfig);
+    /**
+     * Restarts RF Discovery
+     */
+    void restartRfDiscovery();
 }

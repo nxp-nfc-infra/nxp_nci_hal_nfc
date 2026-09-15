@@ -17,7 +17,7 @@
  *
  *  The original Work has been changed by NXP.
  *
- *  Copyright 2024 NXP
+ *  Copyright 2024, 2026 NXP
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -353,6 +353,13 @@ public class NativeNfcManager implements DeviceHost {
         doDump(fd);
     }
 
+    private native void doRestartRfDiscovery();
+
+    @Override
+    public void restartRfDiscovery() {
+        doRestartRfDiscovery();
+    }
+
     private native boolean doSetNfcSecure(boolean enable);
 
     @Override
@@ -564,10 +571,8 @@ public class NativeNfcManager implements DeviceHost {
             Log.e(TAG, "Invalid data");
             return;
         }
-        if (android.nfc.Flags.nfcVendorCmd()) {
-            mListener.onVendorSpecificEvent(pData[NCI_GID_INDEX], pData[NCI_OID_INDEX],
-                    Arrays.copyOfRange(pData, OP_CODE_INDEX, pData.length));
-        }
+        mListener.onVendorSpecificEvent(pData[NCI_GID_INDEX], pData[NCI_OID_INDEX],
+                Arrays.copyOfRange(pData, OP_CODE_INDEX, pData.length));
     }
 
     @Override
@@ -627,5 +632,9 @@ public class NativeNfcManager implements DeviceHost {
                 proprietaryCaps.isPollingFrameNotificationSupported(),
                 proprietaryCaps.isPowerSavingModeSupported(),
                 proprietaryCaps.isAutotransactPollingLoopFilterSupported());
+    }
+
+    public void onRestartRfDiscovery() {
+        mListener.onRestartRfDiscovery();
     }
 }
