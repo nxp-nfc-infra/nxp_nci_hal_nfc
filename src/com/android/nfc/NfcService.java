@@ -2880,6 +2880,7 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         private static final byte HID_TAG_SUCCESS = 0x00;
         private static final byte HID_TAG_FAILED = 0x01;
         private static final byte HID_TAG_BUSY = 0x02;
+        private static final byte HID_GET_CONFIG_SUCCESS = 0x01;
         private static final byte HID_POLL_ALREADY_IN_REQUESTED_MODE = 0x03;
         private static final int NXP_READER_GID = 0x2F;
         private static final int NXP_READER_OID = 0x73;
@@ -3211,10 +3212,10 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         }
 
         private void handleGetHidSupportedResponse(byte[] payload) {
-            if (payload == null || payload.length < 2) {
+            if (payload == null || payload.length < 3) {
                 Log.e(TAG, "Invalid Response Payload");
             } else {
-                if (payload[1] == HID_TAG_SUCCESS) {
+                if (payload[2] == HID_GET_CONFIG_SUCCESS) {
                     mIsHidSupported = true;
                 }
             }
