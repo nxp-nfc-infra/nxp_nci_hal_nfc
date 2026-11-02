@@ -15,7 +15,7 @@
  */
 /******************************************************************************
  *
- *  Copyright 2022-2023, 2025 NXP
+ *  Copyright 2022-2023, 2025-2026 NXP
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -862,8 +862,16 @@ void NfcTag::fillNativeNfcTagMembers3(JNIEnv* e, jclass tag_cls, jobject tag,
       // iso 15693 response flags: 1 octet
       // iso 15693 Data Structure Format Identifier (DSF ID): 1 octet
       // used by public API: NfcV.getDsfId(), NfcV.getResponseFlags();
-      uint8_t data[2] = {activationData.params.i93.afi,
-                         activationData.params.i93.dsfid};
+      uint8_t data[2] = {
+#if (NXP_EXTNS == TRUE)
+          (activationData.params.i93.res_flag == 0xFF)
+              ? activationData.params.i93.res_flag
+              : activationData.params.i93.afi,
+#else
+          activationData.params.i93.afi,
+#endif
+          activationData.params.i93.dsfid};
+
       pollBytes.reset(e->NewByteArray(2));
       e->SetByteArrayRegion(pollBytes.get(), 0, 2, (jbyte*)data);
     } else {
@@ -1047,8 +1055,15 @@ void NfcTag::fillNativeNfcTagMembers4(JNIEnv* e, jclass tag_cls, jobject tag,
       // iso 15693 response flags: 1 octet
       // iso 15693 Data Structure Format Identifier (DSF ID): 1 octet
       // used by public API: NfcV.getDsfId(), NfcV.getResponseFlags();
-      uint8_t data[2] = {activationData.params.i93.afi,
-                         activationData.params.i93.dsfid};
+      uint8_t data[2] = {
+#if (NXP_EXTNS == TRUE)
+          (activationData.params.i93.res_flag == 0xFF)
+              ? activationData.params.i93.res_flag
+              : activationData.params.i93.afi,
+#else
+          activationData.params.i93.afi,
+#endif
+          activationData.params.i93.dsfid};
       actBytes.reset(e->NewByteArray(2));
       e->SetByteArrayRegion(actBytes.get(), 0, 2, (jbyte*)data);
     } else {
