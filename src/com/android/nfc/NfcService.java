@@ -3010,6 +3010,17 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
                 return HID_TAG_BUSY;
             }
             try {
+                /* NFC must be fully ON */
+                if (mState != NfcAdapter.STATE_ON) {
+                    Log.e(TAG, "setHidPollMode : NFC not fully ON. Current state="
+                            + mState);
+                    return HID_TAG_FAILED;
+                }
+
+                if (mDeviceHost == null) {
+                    Log.e(TAG, "setHidPollMode : mDeviceHost is null");
+                    return HID_TAG_FAILED;
+                }
                 if (getHidPollStatus() && mIsHidPollEnabled == enablePoll) {
                     Log.d(TAG, "setHidPollMode : Already in requested mode");
                     return HID_POLL_ALREADY_IN_REQUESTED_MODE;
