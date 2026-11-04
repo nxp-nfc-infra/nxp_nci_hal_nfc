@@ -1401,7 +1401,7 @@ static jboolean nfcManager_doInitialize(JNIEnv* e, jobject o) {
   LOG(INFO) << StringPrintf("%s: NFA_GetChipVersion : gChipType = %u", __func__,
                             gChipType);
   mwVer = NFA_GetMwVersion();
-  LOG(INFO) << StringPrintf("%s:  MW Version: NFC_AR_INFRA_%04X_%02d.%02x.%02x",
+  LOG(INFO) << StringPrintf("%s:  MW Version: NFC_AR_01_%04X_%02d.%02x.%02x",
                             __func__, mwVer.validation, mwVer.android_version,
                             mwVer.major_version, mwVer.minor_version);
 #endif
